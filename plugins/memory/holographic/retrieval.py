@@ -602,31 +602,57 @@ class FactRetriever:
 
         FTS5 treats a multi-word MATCH argument as AND-joined by default,
         which tanks recall on prose queries. This helper:
-          - tokenizes the query
+          - tokenizes the query on whitespace
+          - strips boundary punctuation from each raw token
           - drops stopwords and short (<2 char) tokens
-          - strips FTS5 special characters from each token
-          - OR-joins the survivors
+          - PRESERVES interior hyphens and splits on them, so a term like
+            'wb-pipeline' becomes the OR of 'wb' + 'pipeline' — the FTS5
+            tokenizer already segments the index the same way on ingest, so
+            deleting the hyphen (the old behavior) merged two tokens that
+            were never stored together and zeroed out recall
+          - for longer tokens (>=4 chars) emits an FTS5 prefix query
+            (first 4 chars + '*') so Russian case/number forms and English
+            plurals still recall the base token without a stemmer
+          - OR-joins the survivors as quoted phrase/prefix literals
 
-        If nothing remains (pathological query), falls back to the raw
-        query so the caller sees zero results instead of a SQL error.
+        If nothing remains, falls back to the raw query so the caller sees
+        zero results instead of a FTS5 syntax error.
         """
         if not query:
             return ""
-        # Strip FTS5 operator characters from EACH token to avoid
-        # accidentally creating a malformed query.
-        _FTS_SPECIAL = '"()*^:-+'
+
+        # Boundary punctuation / FTS5 structural characters only. Interior
+        # hyphens are deliberately kept (then split) — they are never FTS5
+        # operators inside a quoted phrase literal, and stripping them was
+        # the original recall bug. Edge-stripping neutralizes stray quotes,
+        # parens and asterisks that would otherwise form a malformed MATCH.
+        _FTS_BOUNDARY = "\".,;:!?'()[]{}#@<>*^:-+"
+        # Interior FTS5 operators that must never appear inside a literal.
+        _FTS_INTERIOR = "*^+:"
         tokens: list[str] = []
         for raw in query.lower().split():
-            cleaned = raw.strip(".,;:!?\"'()[]{}#@<>") .translate(
-                str.maketrans("", "", _FTS_SPECIAL)
-            )
-            if len(cleaned) < 2:
+            # Strip structural characters from the token EDGES.
+            cleaned = raw.strip(_FTS_BOUNDARY)
+            if not cleaned:
                 continue
-            if cleaned in cls._FTS_STOPWORDS:
-                continue
-            # FTS5 phrase-literal each token to ensure no special chars
-            # sneak through as operators.
-            tokens.append(f'"{cleaned}"')
+            # Split on hyphens into separate search terms; the FTS5 index
+            # already does this segmentation on ingest, so OR-ing the parts
+            # recovers hyphenated facts (e.g. 'wb-pipeline').
+            for part in cleaned.split("-"):
+                part = part.translate(str.maketrans("", "", _FTS_INTERIOR))
+                if len(part) < 2:
+                    continue
+                if part in cls._FTS_STOPWORDS:
+                    continue
+                # Prefix-expand longer tokens for morphological recall; keep
+                # short tokens as exact phrase literals. The '*' MUST sit
+                # OUTSIDE the closing quote — an FTS5 prefix is written
+                # "token"*, and a '*' inside the string literal is treated
+                # as part of the token and never matches.
+                if len(part) >= 4:
+                    tokens.append(f'"{part[:4]}"*')
+                else:
+                    tokens.append(f'"{part}"')
         if not tokens:
             # Fallback: raw query (likely returns 0, but never crashes)
             return query

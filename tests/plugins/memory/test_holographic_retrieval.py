@@ -22,18 +22,25 @@ from plugins.memory.holographic.store import MemoryStore
 @pytest.mark.parametrize(
     "query,expected_tokens",
     [
-        # stopwords dropped
-        ("what happened with the deployment rollback", {"happened", "deployment", "rollback"}),
-        # single content word passes through
-        ("compaction", {"compaction"}),
+        # stopwords dropped; tokens >=4 chars become FTS5 prefix literals
+        # (the '*' lives outside the quotes in the actual output, so the
+        # regex below captures only the bare token stem)
+        ("what happened with the deployment rollback", {"happ", "depl", "roll"}),
+        # single content word -> prefix literal (>=4 chars)
+        ("compaction", {"comp"}),
         # all stopwords → falls back to raw
         ("the and of", None),  # None = sentinel for fallback-to-raw
         # empty string → empty output
         ("", ""),
-        # FTS5 operator characters stripped
-        ("context: length-probe", {"context", "lengthprobe"}),
-        # trailing punctuation stripped by tokenizer
-        ("hello, world!", {"hello", "world"}),
+        # hyphen preserved as split point: 'context:' -> boundary-stripped
+        # 'context'; 'length-probe' -> 'length' + 'probe' (OR-joined, prefixed)
+        ("context: length-probe", {"cont", "leng", "prob"}),
+        # trailing punctuation stripped; prefix literals
+        ("hello, world!", {"hell", "worl"}),
+        # hyphenated term splits into OR of its parts (recall fix)
+        ("wb-pipeline", {"wb", "pipe"}),
+        # Russian word forms recall via prefix expansion
+        ("комиссия карточка", {"коми", "карт"}),
     ],
 )
 def test_sanitize_fts_query_extracts_content_tokens(query, expected_tokens):
@@ -93,6 +100,74 @@ def test_prefetch_recovers_prose_query(retriever_with_facts):
     assert len(results) >= 1
     # The top hit should be the deployment rollback fact
     assert "deployment rollback" in results[0]["content"].lower()
+
+
+# ---------------------------------------------------------------------------
+# Recall regressions for hyphen-split + morphological prefix expansion.
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def retriever_with_localized_facts(tmp_path):
+    """MemoryStore seeded with hyphenated + Russian-morphology facts."""
+    db_path = tmp_path / "test_localized_facts.db"
+    store = MemoryStore(str(db_path))
+    store.add_fact(
+        content="wb-pipeline deploy rollback failed because of stale migration state.",
+        category="project",
+    )
+    store.add_fact(
+        content="Комиссии по доставке начислены вчера вечером.",
+        category="tool",
+    )
+    store.add_fact(
+        content="Карточки товара обновлены менеджером каталога.",
+        category="tool",
+    )
+    retriever = FactRetriever(store=store)
+    yield retriever
+    store.close()
+
+
+def test_hyphenated_query_recalls_split_token(retriever_with_localized_facts):
+    """A hyphenated query must recall the fact containing that literal.
+
+    Regression: the old sanitizer deleted the hyphen, turning 'wb-pipeline'
+    into 'wbpipeline' — a token that was never stored (FTS5 segments on the
+    hyphen at ingest), so the query returned zero hits. Splitting on the
+    hyphen and OR-joining the parts restores recall.
+    """
+    results = retriever_with_localized_facts.search("wb-pipeline")
+    assert len(results) >= 1
+    assert "wb-pipeline" in results[0]["content"].lower()
+
+
+def test_russian_morphology_recall_via_prefix(retriever_with_localized_facts):
+    """Singular/nominative query forms must recall stored plural/oblique forms.
+
+    FTS5 has no Russian stemmer, so 'комиссии' (plural genitive) and
+    'карточки' (plural nominative) are stored verbatim. A query of the
+    singular stems 'комиссия'/'карточка' must still recall them via the
+    >=4-char prefix expansion ('коми*', 'карт*').
+    """
+    res_comm = retriever_with_localized_facts.search("комиссия")
+    assert len(res_comm) >= 1
+    assert "комиссии" in res_comm[0]["content"].lower()
+
+    res_card = retriever_with_localized_facts.search("карточка")
+    assert len(res_card) >= 1
+    assert "карточки" in res_card[0]["content"].lower()
+
+
+def test_garbage_input_never_raises_fts_candidates(retriever_with_localized_facts):
+    """Malformed/empty/emoji input must not raise inside _fts_candidates.
+
+    The sanitizer must either produce a valid MATCH or fall back to the raw
+    query (which the FTS layer catches and turns into an empty result set),
+    never a Python exception surfaced to the caller.
+    """
+    for bad in ('"\'()*', "", "🔥🔥", "   "):
+        out = retriever_with_localized_facts._fts_candidates(bad, None, 0.3, 30)
+        assert isinstance(out, list)  # never raised; empty or [] on error
 
 
 
