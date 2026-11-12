@@ -11,6 +11,18 @@ API_BINDING_PREFIX = 'gateway.api.binding.v1.'
 API_DECLARED_PREFIX = 'gateway.api.conversation.v1.'
 
 
+def validate_receipt_policy(receipt):
+    """Refuse a creation receipt whose frozen policy would not restore, so a bad write fails at
+    session creation with the offending field named — instead of persisting garbage that only
+    fails later, opaquely, at worker start as ``storage_unavailable`` (#140099)."""
+    from gateway.session_policy import restore_policy
+    try:
+        restore_policy(receipt['policy'])
+    except RuntimeStoreError as exc:
+        raise RuntimeStoreError('invalid_params', field=exc.field,
+                                detail=f'policy would not restore: {exc.detail}') from exc
+
+
 def commit_local_session(db, *, epoch, receipt):
     """Reserve the row, route and immutable policy together, before publication. A staged receipt's
     ``on_create`` (owner memory, never stored) is published by the transaction that creates the row
@@ -29,6 +41,7 @@ def commit_local_session(db, *, epoch, receipt):
     sid, route = receipt['session_id'], receipt['route']
     key = POLICY_PREFIX + sid
     def write(conn):
+        validate_receipt_policy(receipt)
         _epoch(conn, epoch)
         old = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
         if old is not None:

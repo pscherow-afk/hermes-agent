@@ -1002,36 +1002,79 @@ def route_launch_key(authority, policy, config):
 
 
 def restore_policy(data):
-    """Reject incomplete private policy rather than rebuilding from current defaults."""
+    """Reject incomplete private policy rather than rebuilding from current defaults.
+
+    Every failure names the offending field (and why) so the gateway log reads without
+    replaying the receipt (#140099 follow-up: the old bare ``ValueError('invalid policy')``
+    hid which field was wrong).
+    """
     try:
         policy = LocalSessionPolicy(**data)
-        from gateway.session_a2a import is_forward_policy
-        surfaces = {**SURFACES, 'cron': 'cron', 'kanban': 'cli', 'bot_room': 'bot_room'}
-        if ((not is_forward_policy(policy) and
-             (policy.source not in surfaces or policy.platform != surfaces[policy.source]))
-                or not isinstance(policy.cwd, str) or not Path(policy.cwd).is_absolute()
-                or not isinstance(policy.model, str) or not policy.model.strip()
-                or not isinstance(policy.toolsets, (list, tuple))
-                or any(not isinstance(name, str) for name in policy.toolsets)
-                or type(policy.safe_mode) is not bool or type(policy.ignore_user_config) is not bool
-                or not isinstance(policy.skills_prompt, (str, type(None)))
-                or type(policy.coding_posture) is not bool
-                or not _valid_client_env(policy.client_env_json) or type(policy.client_env_remote) is not bool
-                or not _valid_client_env(policy.client_env_rules_json, list)
-                or policy.edit_approval_policy not in EDIT_APPROVAL_POLICIES
-                or (policy.edit_approval_policy != 'ask' and policy.source != 'acp')
-                or (policy.safe_mode and not policy.ignore_user_config)):
-            raise ValueError('invalid policy')
-        from dataclasses import replace
-        for value in (policy.config_json, policy.request_json, policy.terminal_json):
-            if not isinstance(json.loads(value), dict):
-                raise ValueError('invalid policy object')
-        terminal = json.loads(policy.terminal_json)
-        if terminal_uses_host_cwd(terminal) and terminal.get('TERMINAL_CWD') != policy.cwd:
-            raise ValueError('terminal policy mismatch')
-        return replace(policy, toolsets=tuple(policy.toolsets))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise RuntimeStoreError('storage_unavailable') from exc
+    except KeyError as exc:
+        bad = exc.args[0] if exc.args else None
+        raise RuntimeStoreError('storage_unavailable', field=bad,
+                                detail='policy missing required field') from exc
+    except TypeError as exc:
+        raise RuntimeStoreError('storage_unavailable', field=None,
+                                detail=f'malformed policy: {exc}') from exc
+    from gateway.session_a2a import is_forward_policy
+    surfaces = {**SURFACES, 'cron': 'cron', 'kanban': 'cli', 'bot_room': 'bot_room'}
+    if not is_forward_policy(policy):
+        if policy.source not in surfaces:
+            raise RuntimeStoreError('storage_unavailable', field='source',
+                                    detail=f'not a local source: {policy.source!r}')
+        if policy.platform != surfaces[policy.source]:
+            raise RuntimeStoreError('storage_unavailable', field='platform',
+                                    detail=f'platform {policy.platform!r} != {surfaces[policy.source]!r}')
+    if not isinstance(policy.cwd, str) or not Path(policy.cwd).is_absolute():
+        raise RuntimeStoreError('storage_unavailable', field='cwd',
+                                detail='must be an absolute path string')
+    if not isinstance(policy.model, str) or not policy.model.strip():
+        raise RuntimeStoreError('storage_unavailable', field='model',
+                                detail='must be a non-empty string')
+    if not isinstance(policy.toolsets, (list, tuple)):
+        raise RuntimeStoreError('storage_unavailable', field='toolsets',
+                                detail='must be a list or tuple')
+    if any(not isinstance(name, str) for name in policy.toolsets):
+        raise RuntimeStoreError('storage_unavailable', field='toolsets',
+                                detail='must contain only strings')
+    if type(policy.safe_mode) is not bool:
+        raise RuntimeStoreError('storage_unavailable', field='safe_mode', detail='must be a bool')
+    if type(policy.ignore_user_config) is not bool:
+        raise RuntimeStoreError('storage_unavailable', field='ignore_user_config', detail='must be a bool')
+    if not isinstance(policy.skills_prompt, (str, type(None))):
+        raise RuntimeStoreError('storage_unavailable', field='skills_prompt', detail='must be str or null')
+    if type(policy.coding_posture) is not bool:
+        raise RuntimeStoreError('storage_unavailable', field='coding_posture', detail='must be a bool')
+    if not _valid_client_env(policy.client_env_json):
+        raise RuntimeStoreError('storage_unavailable', field='client_env_json', detail='must be a map of strings')
+    if type(policy.client_env_remote) is not bool:
+        raise RuntimeStoreError('storage_unavailable', field='client_env_remote', detail='must be a bool')
+    if not _valid_client_env(policy.client_env_rules_json, list):
+        raise RuntimeStoreError('storage_unavailable', field='client_env_rules_json',
+                                detail='must be a map of string lists')
+    if policy.edit_approval_policy not in EDIT_APPROVAL_POLICIES:
+        raise RuntimeStoreError('storage_unavailable', field='edit_approval_policy', detail='unknown policy')
+    if policy.edit_approval_policy != 'ask' and policy.source != 'acp':
+        raise RuntimeStoreError('storage_unavailable', field='edit_approval_policy',
+                                detail="only 'ask' allowed off-acp")
+    if policy.safe_mode and not policy.ignore_user_config:
+        raise RuntimeStoreError('storage_unavailable', field='safe_mode', detail='requires ignore_user_config')
+    parsed = {}
+    for name in ('config_json', 'request_json', 'terminal_json'):
+        try:
+            parsed[name] = json.loads(getattr(policy, name))
+        except ValueError as exc:
+            raise RuntimeStoreError('storage_unavailable', field=name,
+                                    detail=f'must be valid JSON: {exc}') from exc
+        if not isinstance(parsed[name], dict):
+            raise RuntimeStoreError('storage_unavailable', field=name, detail='must be a JSON object')
+    terminal = parsed['terminal_json']
+    if terminal_uses_host_cwd(terminal) and terminal.get('TERMINAL_CWD') != policy.cwd:
+        raise RuntimeStoreError('storage_unavailable', field='terminal_json',
+                                detail='TERMINAL_CWD must equal policy.cwd')
+    from dataclasses import replace
+    return replace(policy, toolsets=tuple(policy.toolsets))
 
 
 def _valid_client_env(value, kind: type = str):
