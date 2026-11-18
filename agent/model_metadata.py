@@ -1278,10 +1278,19 @@ def parse_available_output_tokens_from_error(error_msg: str) -> Optional[int]:
     error_lower = error_msg.lower()
     if not _any_phrase_group(error_lower, _PARSEABLE_OUTPUT_CAP_SIGNALS):
         return None
+    # OpenRouter credit-limited 402: "You requested up to 131072 tokens, but can only afford 5965."
+    # Credit exists; the requested output cap exceeded the remaining balance. Strip thousands
+    # separators (e.g. "5,965") before the int parse. Returned raw (no safety margin) so callers
+    # that use this for an immediate clamp can apply their own margin, like the 402 recovery path.
+    _afford_match = re.search(r'can only afford\s+(\d[\d,]*)', error_lower)
+    if _afford_match:
+        _afford = int(_afford_match.group(1).replace(",", ""))
+        if _afford >= 1:
+            return _afford
     # Direct cap figures, most specific first: "exceeds model's maximum output tokens (65536)", "Range of
     # max_tokens should be [1, 65536]" (upper bound is the cap), Anthropic "max_tokens: 100000 > 64000, which
     # is the maximum allowed number of output tokens" (the ceiling is the right-hand side), Anthropic
-    # "= available_tokens: 10000", last "= N".
+    # "= available_tokens: 10000", last "=".
     for pattern in (
         r'exceeds model(?:\'s)? maximum output tokens\s*\(?\s*(\d+)\s*\)?',
         r'max_tokens\s*:\s*\d+\s*>\s*(\d+)\s*,?\s*which is the maximum allowed number of output tokens',
@@ -1368,6 +1377,9 @@ _PARSEABLE_OUTPUT_CAP_SIGNALS = (
     ("output limit",), ("max_tokens", "maximum allowed number of output tokens"),
     ("max_tokens is too large", "supports at most"), ("tokens from the input messages", "tokens for the completion"),
     ("limited to",),
+    # OpenRouter credit-limited 402: "You requested up to 131072 tokens, but can only afford 5965."
+    # Credit exists; the requested output cap just exceeded the remaining balance.
+    ("can only afford",),
 )
 
 

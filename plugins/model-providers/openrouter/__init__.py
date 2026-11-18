@@ -208,6 +208,14 @@ openrouter = OpenRouterProfile(
     name="openrouter", aliases=("or",), env_vars=("OPENROUTER_API_KEY",), display_name="OpenRouter",
     description="OpenRouter — unified API for 200+ models", signup_url="https://openrouter.ai/keys",
     base_url="https://openrouter.ai/api/v1", models_url="https://openrouter.ai/api/v1/models",
+    # Don't broadcast the model's full context window as the requested output cap: OpenRouter
+    # applies the model maximum (e.g. 131072) when max_tokens is omitted, and at low credit
+    # it rejects the request with HTTP 402 ("can only afford N") — a billing 402, not a task
+    # failure. A conservative ceiling keeps routine turns off that wire shape; the credit-limited
+    # 402 recovery path (agent/turn_recovery._clamp_to_affordable_budget) still lowers the cap
+    # to the affordable budget when credit is genuinely short. 32768 covers digest/report turns
+    # (AI Monitor, WB reports) while leaving headroom far below the window maximum.
+    default_max_tokens=32768,
     fallback_models=(
         "anthropic/claude-sonnet-4.6", "openai/gpt-5.4", "deepseek/deepseek-chat", "google/gemini-3.8-flash",
         "google/gemini-3.7-flash", "qwen/qwen3-plus",
