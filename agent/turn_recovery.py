@@ -21,7 +21,7 @@ from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STA
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
-from agent.error_classifier import FailoverReason, classify_api_error
+from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
     _sanitize_messages_non_ascii,
@@ -1010,6 +1010,7 @@ def _welcome_outage_copy(agent: Any, base_url: Any, classified: Any) -> str:
 _NONRETRYABLE_LABELS = {
     FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
     FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",
+    FailoverReason.guardrail_blocked: "The provider's prompt-injection guardrail rejected this request",
     FailoverReason.ssl_cert_verification: "The provider's security certificate could not be verified",
     # Only reached after the one-shot image shrink ran (recover_after_classification sets the flag first).
     FailoverReason.image_too_large: "Request still exceeded the provider's size limit after shrinking images",
@@ -1026,6 +1027,14 @@ def _missing_vendor_prefix_suggestion(api_error: Exception, provider: Any, model
         return suggest_prefixed_model_id(str(provider or ""), str(model or ""))
     except Exception:
         return None
+
+
+def _guardrail_matched_patterns(api_error: Any) -> str:
+    """Comma-joined ``metadata.patterns`` from an OpenRouter guardrail 403 body; '' when absent."""
+    # Bodies arrive both as raw JSON ("patterns": [...]) and as the SDK's Python repr
+    # of it ('patterns': [...]) — match either quote style.
+    match = re.search(r"['\"]patterns['\"]\s*:\s*\[([^\]]*)\]", str(api_error))
+    return match.group(1).strip() if match else ""
 
 
 def nonretryable_client_error_result(
@@ -1050,6 +1059,9 @@ def nonretryable_client_error_result(
     # collapsed here or they leak verbatim via the ``error`` field.
     from gateway.warning_notifications import TerminalFailureText  # the chat filter drops its copy
     _nonretryable_summary = agent._summarize_api_error(api_error)
+    if classified.reason == FailoverReason.guardrail_blocked and (_matched := _guardrail_matched_patterns(api_error)):
+        # The summary keeps only error.message; the pattern names are what the user allowlists.
+        _nonretryable_summary = f"{_nonretryable_summary} (matched patterns: {_matched})"
     _plabel = provider_label_for(provider)
     _label = _NONRETRYABLE_LABELS.get(classified.reason, f"{_plabel} rejected the request and retrying won't help")
     agent._emit_diagnostic_status(TerminalFailureText(f"❌ {_label}: {_nonretryable_summary}"))
@@ -1096,6 +1108,17 @@ def nonretryable_client_error_result(
             agent,
             f"   💡 {CONTENT_POLICY_NEXT_STEPS}",
             "      To route future blocks to another provider automatically: hermes fallback add",
+        )
+    # Prompt-injection guardrail (OpenRouter Guardrails #155460): an account-level content filter
+    # judged the payload before any model ran, so the fix is a dashboard setting — never
+    # key/retry/User-Agent advice.
+    if classified.reason == FailoverReason.guardrail_blocked:
+        _vlines(
+            agent,
+            f"   💡 {_plabel}'s prompt-injection guardrail rejected the request before it reached any",
+            "      model — the key is fine.",
+            "      On OpenRouter: Workspaces → Guardrails → set Prompt injection detection to Redact",
+            "      or Flag, or allowlist the phrase under Settings → Privacy. Retrying won't help.",
         )
     # TLS certificate failures are environment problems — name the knobs for each cause.
     if classified.reason == FailoverReason.ssl_cert_verification:
@@ -1678,9 +1701,6 @@ class ClassifiedErrorVerdict:
     is_zai_coding_overload: bool
 
 
-_OVERFLOW_REASONS = frozenset({
-    FailoverReason.long_context_tier, FailoverReason.payload_too_large, FailoverReason.context_overflow,
-})
 _RATE_LIMIT_REASONS = frozenset({
     FailoverReason.rate_limit, FailoverReason.billing, FailoverReason.upstream_rate_limit,
 })
@@ -1748,6 +1768,8 @@ def activate_codex_app_server_fallback(agent: Any, result: dict[str, Any]) -> bo
         return False
     agent._buffer_diagnostic_status(
         _eager_fallback_status(classified, classified.reason == FailoverReason.upstream_rate_limit, False))
+    from agent.fallback_notice import record_fallback_trigger
+    record_fallback_trigger(agent, classified.reason, str(error))
     if not agent._try_activate_fallback(reason=classified.reason):
         return False
     # The status above is dropped once the fallback answers: log the trigger (#152101).
@@ -1841,7 +1863,7 @@ def route_classified_error(
         is_output_cap_error(error_msg) or parse_available_output_tokens_from_error(error_msg) is not None
     )
     if (
-        classified.reason in _OVERFLOW_REASONS
+        classified.reason in CONTEXT_PRESSURE_REASONS
         and not getattr(agent, "compression_enabled", True)
         and not _is_output_cap_error
     ):

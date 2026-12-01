@@ -31,6 +31,12 @@ class _FakeAdapter:
     async def send(self, chat_id, text, **kwargs):
         pass
 
+    def _event_session_key(self, event):
+        return build_session_key(event.source)
+
+    def _discard_text_debounce(self, session_key):
+        pass  # a /stop or /new past slash access drops the adapter's held input
+
     async def interrupt_session_activity(self, session_key, chat_id):
         self.interrupted_sessions.append((session_key, chat_id))
         event = self._active_sessions.get(session_key)
@@ -199,7 +205,7 @@ async def test_start_command_is_noop_during_active_session():
     ("command_text", "handler_attr", "handler_result"),
     [
         ("/help", "_handle_help_command", "Help text"),
-        ("/commands", "_handle_commands_command", "Commands text"),
+        ("/help 2", "_handle_help_command", "Commands text"),
         ("/update", "_handle_update_command", "Update text"),
         ("/profile", "_handle_profile_command", "Profile text"),
     ],

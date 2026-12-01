@@ -36,6 +36,11 @@ def _qwen_portal_headers() -> dict:
     }
 
 
+def xai_default_headers() -> dict:
+    from hermes_cli.version_info import hermes_user_agent
+    return {"User-Agent": hermes_user_agent("Hermes-Agent")}
+
+
 # Route-specific default headers; first host match wins (order preserved from the original chain).
 # Builders resolve their module lazily so run_agent keeps its import-time cost and avoids cycles.
 _ROUTE_DEFAULT_HEADERS = (
@@ -48,7 +53,7 @@ _ROUTE_DEFAULT_HEADERS = (
     ("chatgpt.com", lambda self, url: _lazy_attr("agent.codex_headers", "codex_cloudflare_headers")(
         self._client_kwargs.get("api_key", ""), base_url=url)),
     # Covers provider=xai and provider=xai-oauth (api.x.ai).
-    ("x.ai", lambda self, url: _lazy_attr("tools.xai_http", "hermes_xai_default_headers")()),
+    ("x.ai", lambda self, url: xai_default_headers()),
 )
 
 
@@ -76,9 +81,10 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
     credential = key_provider if callable(key_provider) else fb_client.api_key
     if fb_api_mode == "anthropic_messages":
         from agent.anthropic_adapter import build_anthropic_client
-        from agent.anthropic_credentials import resolve_anthropic_token, anthropic_route_is_oauth
+        from agent.anthropic_credentials import native_anthropic_fallback_token, anthropic_route_is_oauth
         is_anthropic = fb_provider == "anthropic"
-        effective_key = credential or (resolve_anthropic_token(model=getattr(agent, "model", None)) if is_anthropic else None) or ""
+        effective_key = credential or (native_anthropic_fallback_token(fb_base_url, model=getattr(agent, "model", None))
+                                       if is_anthropic else None) or ""
         agent.api_key = agent._anthropic_api_key = effective_key
         agent._anthropic_base_url = fb_base_url
         agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout)
@@ -840,6 +846,21 @@ class ClientLifecycleMixin:
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
 
+    def _token_is_another_pool_seat(self, token: str) -> bool:
+        """``resolve_anthropic_token`` answers with the pool's FIRST available seat, not the one this
+        agent leases: once a rotated-away seat's 401 bench runs out, adopting it would swap the live key
+        for the revoked one and undo the rotation (#138469). Read the store the resolver just read."""
+        leased = getattr(self, "_credential_pool_entry_id", None)
+        if getattr(self, "_credential_pool", None) is None or not leased:
+            return False
+        try:
+            from agent.credential_pool import load_pool
+            seats = load_pool("anthropic").entries()
+        except Exception:
+            logger.debug("Anthropic pool read for credential refresh failed", exc_info=True)
+            return False
+        return any(seat.id != leased and seat.runtime_api_key == token for seat in seats)
+
     def _try_refresh_anthropic_client_credentials(self) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
@@ -865,7 +886,7 @@ class ClientLifecycleMixin:
             logger.debug("Anthropic credential refresh failed: %s", exc)
             return False
         new_token = new_token.strip() if isinstance(new_token, str) else ""
-        if not new_token or new_token == self._anthropic_api_key:
+        if not new_token or new_token == self._anthropic_api_key or self._token_is_another_pool_seat(new_token):
             return False
         with suppress(Exception):
             self._anthropic_client.close()
@@ -955,6 +976,11 @@ class ClientLifecycleMixin:
         if not route_can_serve_model(getattr(self, "provider", None), stripped_base, getattr(self, "model", None)):
             logger.info("Credential %s skipped: its route cannot serve model %s", getattr(entry, "id", "?"), self.model)
             return False
+        if getattr(self, "provider", None) == "anthropic" and base_url_host_matches(str(stripped_base or ""), "azure.com"):
+            from hermes_cli.runtime_provider import anthropic_foundry_entry_ok
+            if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)
+                logger.info("Credential %s skipped: not a key bound to this Foundry endpoint", getattr(entry, "id", "?"))
+                return False
         if actual_route:
             self.api_mode = "chat_completions"
             if hasattr(self, "_transport_cache"):
