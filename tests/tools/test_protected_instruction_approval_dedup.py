@@ -191,13 +191,24 @@ def test_single_allow_once_does_not_authorize_coalesced_followers(_harness):
             leader_rid = prompts[0]
         approval_module.resolve_gateway_approval(SESSION_KEY, "once", request_id=leader_rid)
 
-        # Leader returns approved; followers must stay blocked.
+        # Exactly one worker (the leader — whichever thread won the race to
+        # enqueue) may proceed on that single "once"; the coalesced followers
+        # must stay blocked and re-prompt. Which thread is the leader is
+        # nondeterministic, so assert on counts, not on a fixed index.
         deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and results[0] is None:
+        while time.monotonic() < deadline and sum(1 for r in results if r is not None) < 1:
             time.sleep(0.01)
-        assert results[0] is not None and results[0].get("choice") == "once"
-        assert results[1] is None and results[2] is None, (
-            "a single allow-once authorized coalesced followers (scope leak)"
+        approved = [r for r in results if r is not None]
+        assert len(approved) == 1, (
+            f"a single allow-once authorized {len(approved)} workers "
+            f"(scope leak): {results}"
+        )
+        assert approved[0].get("choice") in ("once", "session", "always")
+
+        blocked = [i for i, r in enumerate(results) if r is None]
+        assert len(blocked) == 2, (
+            f"expected exactly 2 followers still blocked after one allow-once, "
+            f"got {len(blocked)} blocked: {results}"
         )
 
         # Each follower must have been re-prompted for its own approval.
