@@ -724,8 +724,8 @@ def interactive_setup() -> None:
     print_success("BlueBubbles credentials saved")
     _info(None, "🔒 Security: Restrict who can message your bot",
           "   Use iMessage addresses: email (user@icloud.com) or phone (+15551234567)", None)
-    _prompt_allowlist("BLUEBUBBLES_ALLOWED_USERS", "Allowed iMessage addresses (comma-separated, leave empty for open access)",
-                      "BlueBubbles allowlist configured", "⚠️  No allowlist set — anyone who can iMessage you can use the bot!")
+    _prompt_allowlist("BLUEBUBBLES_ALLOWED_USERS", "Allowed iMessage addresses (comma-separated; leave empty for default-deny — the bot ignores everyone until you set a list or BLUEBUBBLES_ALLOW_ALL_USERS=true)",
+                      "BlueBubbles allowlist configured", "⚠️  No allowlist set — the bot ignores everyone. Set an allowlist or enable BLUEBUBBLES_ALLOW_ALL_USERS to open it.")
     _info(None, "📬 Home Channel: phone or email for cron job delivery and notifications.",
           "   You can also set this later with /sethome in your iMessage chat.")
     save_prompted("BLUEBUBBLES_HOME_CHANNEL", "Home channel address (leave empty to set later)")

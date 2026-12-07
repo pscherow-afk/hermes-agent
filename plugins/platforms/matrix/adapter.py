@@ -3073,7 +3073,7 @@ def interactive_setup() -> None:
             print_info("Run `hermes pm install`, then restart Hermes.")
         print_info("🔒 Security: Restrict who can use your bot")
         print_info("   Matrix user IDs look like @username:server")
-        allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for open access)")
+        allowed_users = prompt("Allowed user IDs (comma-separated; leave empty for default-deny — the bot ignores everyone until you set a list or enable allow-all)")
         if allowed_users:
             save_env_value("MATRIX_ALLOWED_USERS", allowed_users.replace(" ", ""))
             print_success("Matrix allowlist configured")

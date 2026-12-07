@@ -91,7 +91,7 @@ def _whatsapp_allowed_users(wa_mode: str, get_env_value, save_env_value) -> None
         save_env_value("WHATSAPP_ALLOWED_USERS", phone.replace(" ", ""))
         print(f"  ✓ Allowed users set: {phone}")
     else:
-        print("  ⚠ No allowlist — the agent will respond to ALL incoming messages")
+        print("  ⚠ No allowlist — the bot will ignore everyone. Set an allowlist or enable allow_all_users to receive messages")
 
 
 def _whatsapp_warn_customer_facing(wa_mode: str, get_env_value) -> None:

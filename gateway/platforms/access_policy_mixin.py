@@ -63,7 +63,11 @@ class OwnAccessPolicyMixin:
         return self._dm_policy == "pairing" or self._is_dm_allowed(principal)
 
     def _is_group_allowed(self, chat_id: str, sender_id: str = "") -> bool:
-        """``disabled``/``pairing``/unknown policies never forward group traffic at intake."""
+        """``disabled``/``pairing``/unknown policies never forward group traffic at intake.
+
+        An ``open`` group policy forwards every group only when the operator explicitly opted
+        into allow-all (``{PLATFORM}_ALLOW_ALL_USERS`` / ``GATEWAY_ALLOW_ALL_USERS``); an empty
+        allowlist with no opt-in is default-deny (OpenClaw pattern B), matching ``_is_dm_allowed``."""
         if self._group_policy == "allowlist":
             return self._entry_matches(self._group_allow_from, chat_id)
-        return self._group_policy == "open"
+        return self._group_policy == "open" and self._open_dm_opted_in()

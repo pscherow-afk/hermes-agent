@@ -728,7 +728,7 @@ def interactive_setup() -> None:
          "   With the bot token: GET <server>/api/v4/users/username/<your-username>.",
          "   Copy the \"id\" field. /users/me with the bot token returns the bot's ID.")
     print()
-    allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for open access)")
+    allowed_users = prompt("Allowed user IDs (comma-separated; leave empty for default-deny — the bot ignores everyone until you set a list or enable allow-all)")
     if allowed_users:
         save_env_value("MATTERMOST_ALLOWED_USERS", allowed_users.replace(" ", ""))
         print_success("Mattermost allowlist configured")

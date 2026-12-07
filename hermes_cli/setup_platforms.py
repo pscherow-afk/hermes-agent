@@ -111,7 +111,7 @@ def _telegram_allowlist_nudge() -> None:
     from hermes_cli.setup import get_env_value, print_info, prompt, prompt_yes_no
     if get_env_value("TELEGRAM_ALLOWED_USERS"):
         return
-    print_info("⚠️  Telegram has no user allowlist - anyone can use your bot!")
+    print_info("⚠️  Telegram has no user allowlist - the bot ignores everyone until you set one (default-deny)")
     if prompt_yes_no("Add allowed users now?", True):
         print_info("   To find your Telegram user ID: message @userinfobot")
         allowed_users = prompt("Allowed user IDs (comma-separated)")
@@ -167,9 +167,9 @@ def _setup_telegram():
             extra = prompt("Additional allowed user IDs (comma-separated, optional)")
             allowed_users = ",".join(dict.fromkeys([detected_id, *filter(None, extra.replace(" ", "").split(","))]))
     allowed_users = _prompt_allowlist(
-        "TELEGRAM_ALLOWED_USERS", "Allowed user IDs (comma-separated, leave empty for open access)",
+        "TELEGRAM_ALLOWED_USERS", "Allowed user IDs (comma-separated; leave empty for default-deny — the bot ignores everyone until you set a list or TELEGRAM_ALLOW_ALL_USERS=true)",
         "Telegram allowlist configured - only listed users can use the bot",
-        "⚠️  No allowlist set - anyone who finds your bot can use it!", preset=allowed_users)
+        "⚠️  No allowlist set - the bot ignores everyone. Set an allowlist or enable TELEGRAM_ALLOW_ALL_USERS to open it.", preset=allowed_users)
     _info(None, "📬 Home Channel: where Hermes delivers cron job results,",
           "   cross-platform messages, and notifications.",
           "   For Telegram DMs, this is your user ID (same as above).")

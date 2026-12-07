@@ -1671,7 +1671,7 @@ def interactive_setup() -> None:
         return
     save_env_value("WHATSAPP_ENABLED", "true")
     print_success("WhatsApp enabled")
-    allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for no allowlist)")
+    allowed_users = prompt("Allowed user IDs (comma-separated; leave empty for default-deny — the bot ignores everyone unless paired or listed)")
     if allowed_users:
         save_env_value("WHATSAPP_ALLOWED_USERS", allowed_users.replace(" ", ""))
         print_success("WhatsApp allowlist configured")

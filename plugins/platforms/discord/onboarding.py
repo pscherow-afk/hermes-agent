@@ -216,7 +216,7 @@ def _prompt_allowlist(check: Optional[DiscordBotCheck], prompt, prompt_yes_no) -
     print_info("   Others need their Discord user ID: Settings → Advanced → Developer Mode,")
     print_info("   then right-click their name → Copy User ID. Usernames work too.")
     raw = prompt("Other allowed users (comma-separated, Enter to skip)" if allowed
-                 else "Allowed user IDs or usernames (comma-separated, leave empty for open access)")
+                 else "Allowed user IDs or usernames (comma-separated; leave empty for default-deny — the bot ignores everyone until you set a list or enable allow-all)")
     extra = _clean_discord_user_ids(raw or "")
     allowed += [uid for uid in extra if uid not in allowed]
     if check and not check.server_members and any(not uid.isdigit() for uid in extra):

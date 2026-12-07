@@ -194,9 +194,10 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._reply_prefix: Optional[str] = extra.get("reply_prefix")
         allow_raw = self._select_dm_allowlist(extra, ("WHATSAPP_CLOUD_ALLOW_FROM", "WHATSAPP_CLOUD_ALLOWED_USERS"), _get_wsecret)
         self._allow_from: set[str] = self._normalize_allow_ids(self._coerce_allow_list(allow_raw))
-        # DM policy default: "open" if the operator opted into allow-all, else
-        # "allowlist" when one is configured (so it is enforced), else "open".
-        default_dm_policy = "allowlist" if self._allow_from and not _cloud_allow_all_opted_in() else "open"
+        # DM policy default: explicit allow-all opt-in ("open") only when the operator opted in;
+        # otherwise an empty allowlist resolves to "allowlist" so the bot stays silent until
+        # allow_from is set or allow-all is enabled (default-deny, OpenClaw pattern B).
+        default_dm_policy = "open" if _cloud_allow_all_opted_in() else "allowlist"
         self._dm_policy: str = str(
             extra.get("dm_policy") or _get_wsecret("WHATSAPP_CLOUD_DM_POLICY")
             or _get_wsecret("WHATSAPP_DM_POLICY") or default_dm_policy

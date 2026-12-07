@@ -290,3 +290,67 @@ def test_unauthorized_dm_behavior_open_policy_keeps_default(monkeypatch):
 
     # No allowlist + no restrictive policy → open-gateway pairing default.
     assert runner._get_unauthorized_dm_behavior(Platform.WHATSAPP) == "pair"
+
+
+# ---------------------------------------------------------------------------
+# Layer 4: empty allowlist is default-deny (OpenClaw pattern B)
+# ---------------------------------------------------------------------------
+
+
+def test_open_policy_empty_allowlist_denies_at_intake(monkeypatch):
+    """An own-policy adapter running ``dm_policy``/``group_policy`` ``"open"`` with an
+    EMPTY allowlist must DENY at intake (SECURITY.md §2.6). ``"open"`` is not a fail-open
+    to the external network: it only forwards when the operator explicitly opted into
+    allow-all (``{PLATFORM}_ALLOW_ALL_USERS`` / ``GATEWAY_ALLOW_ALL_USERS``).
+
+    Regression for the default-deny flip: an empty allowlist used to mean "respond to all".
+    """
+    from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
+
+    m = object.__new__(OwnAccessPolicyMixin)
+    m.ALLOW_ALL_ENV_PREFIX = "WHATSAPP"
+    m._dm_policy = "open"
+    m._group_policy = "open"
+    m._allow_from = set()
+    m._group_allow_from = set()
+    # No allow-all opt-in → empty allowlist denies both DM and group traffic at intake.
+    m._open_dm_opted_in = lambda: False
+    assert m._is_dm_allowed("anyone") is False
+    assert m._is_group_allowed("any-group") is False
+    # Explicit allow-all opt-in opens the channel (allow_all_users: True).
+    m._open_dm_opted_in = lambda: True
+    assert m._is_dm_allowed("anyone") is True
+    assert m._is_group_allowed("any-group") is True
+
+
+def test_whatsapp_cloud_empty_allowlist_resolves_allowlist_deny(monkeypatch):
+    """WhatsApp Cloud with no ``allow_from`` configured resolves ``dm_policy`` to
+    ``"allowlist"`` (deny on empty) rather than ``"open"``; an inbound DM is rejected at
+    intake. This is the default-deny flip for the Cloud adapter's resolved default."""
+    _clear_auth_env(monkeypatch)
+    import importlib
+
+    try:
+        module = importlib.import_module("plugins.platforms.whatsapp_cloud.adapter")
+    except Exception:  # pragma: no cover - optional adapter deps
+        pytest.skip("whatsapp_cloud adapter not importable in this environment")
+    adapter_cls = getattr(module, "WhatsAppCloudAdapter", None)
+    if adapter_cls is None:  # pragma: no cover
+        pytest.skip("WhatsAppCloudAdapter unavailable")
+
+    # No allowlist configured → default resolves to "allowlist" → DM intake denies.
+    adapter = adapter_cls(PlatformConfig(enabled=True, extra={}))
+    assert adapter._dm_policy == "allowlist"
+    assert adapter._allow_from == set()
+    assert adapter._should_process_message(
+        {"chatId": "15551234567", "senderId": "15551234567", "isGroup": False, "body": "hi"}
+    ) is False
+
+    # With an allowlist configured it is still enforced (positive control).
+    adapter_cfg = adapter_cls(
+        PlatformConfig(enabled=True, extra={"allow_from": ["15551234567"]})
+    )
+    assert adapter_cfg._dm_policy == "allowlist"
+    assert adapter_cfg._should_process_message(
+        {"chatId": "15551234567", "senderId": "15551234567", "isGroup": False, "body": "hi"}
+    ) is True
