@@ -600,6 +600,8 @@ def gateway_lifecycle_block(
     # budget. The full fail-closed guard below still runs when it does not, so
     # oversized roots never reach shlex here.
     if lifecycle_scan_root_within_budget(command) and contains_launchctl_submit_command(command):
+        logger.warning("Blocked gateway lifecycle command (launchctl submit/bootstrap): %s",
+                       _safe_command_preview(command))
         return _blocked_json(
             "Blocked: launchctl submit/bootstrap is restricted inside a supervised "
             "gateway regardless of the job label, to prevent indirect gateway "
@@ -629,6 +631,8 @@ def gateway_lifecycle_block(
         # Not a lifecycle command: a script the command EXECUTES could not be scanned (budget,
         # size, device, live SQLite, cloud placeholder). Say so, or the model rewords and retries
         # the same command in a loop (#113944).
+        logger.warning("Blocked gateway lifecycle command (unscannable referenced script: %s): %s",
+                       refusal, _safe_command_preview(command))
         return _blocked_json(
             f"Blocked: the lifecycle guard could not scan this command or referenced script: {refusal}. "
             "Nothing in the command is known to contain a gateway lifecycle command, but a "
@@ -639,6 +643,7 @@ def gateway_lifecycle_block(
     if unsafe:
         # Name the ownership-scoped route for image-name kills: the intent is almost always "stop
         # MY background job", and re-rolling the same over-broad spelling is what takes the gateway down.
+        logger.warning("Blocked gateway lifecycle command: %s", _safe_command_preview(command))
         if lifecycle_scan_root_within_budget(command) and contains_host_interpreter_kill(command):
             return _blocked_json(HOST_INTERPRETER_KILL_REJECTION, "error")
         return _blocked_json(
