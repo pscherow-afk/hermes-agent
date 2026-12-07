@@ -39,7 +39,7 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # See #77173.
     # Windows spells the CLI with a launcher suffix (`hermes.exe`, npm-style `hermes.cmd`/`.ps1`);
     # same command, so the suffix is optional here.
-    r"(?:(?<![/\w.\-])hermes(?:\.(?:exe|cmd|bat|com|ps1))?\s+gateway\s+(?:restart|stop|uninstall)\b)"
+    r"(?:(?<![/\w.\-])hermes(?:\.(?:exe|cmd|bat|com|ps1))?\s+gateway\s+(?:restart|stop|uninstall|kill)\b)"
     # Branch B: launchctl ops anchored on a hermes-gateway label so unrelated hermes services stay
     # unblocked. `submit`/`bootstrap` register a NEW keepalive job wrapping an arbitrary helper (a
     # laundered restart); neutral-label submissions are caught by
@@ -56,9 +56,9 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # makes an unload durable across boots. Omitting them left the bypassable approval layer
     # (tools/approval.py, skipped on force=True) as the only cover, while this hard block — documented as
     # "force=True cannot help here" — let them through (#80260).
-    r"|(?:launchctl\s+(?:kickstart|unload|load|stop|restart|submit|bootstrap|bootout|remove|disable)\b[^\n]*\bhermes[.\-]?gateway)"
+    r"|(?:launchctl\s+(?:kickstart|unload|load|stop|restart|submit|bootstrap|bootout|remove|disable|kill)\b[^\n]*\bhermes[.\-]?gateway)"
     # Branch C: systemctl ops on a hermes-gateway unit.
-    r"|(?:systemctl\s+(?:-\S+\s+)*(?:restart|stop|start)\b[^\n]*\bhermes[.\-]?gateway)"
+    r"|(?:systemctl\s+(?:-\S+\s+)*(?:restart|stop|start|kill)\b[^\n]*\bhermes[.\-]?gateway)"
     # Branch D: pkill/kill of the gateway process, both token orders. Leading \b keeps "skill" from
     # matching as "kill".
     # `taskkill` / `Stop-Process` are the Windows spellings of the same operation; `\bp?kill\b`
@@ -66,6 +66,16 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # `sc stop`) presuppose a service install this guard has no evidence of and stay uncovered.
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
+    # Branch D2: char-class-obfuscated name (`[h]ermes-gateway`, `[g]ateway`): the literal-substring
+    # Branch D above requires the bare words `hermes`/`gateway`, so `[h]ermes` slid a kill past it
+    # (#incident 2026-12-05). A `kill`/`pkill`/`killall` whose argument names the gateway by any
+    # spelling is the same foot-gun from inside the supervised process.
+    r"|(?:p?kill|taskkill|stop-process)\b[^\n]*(?:(?:\[[hg]\]|[hg])ermes|(?:\[g\]|g)ateway)"
+    # Branch D3: bare gateway process name `hermes`/`gateway` (not only the
+    # `hermes-gateway` compound) -- closes pkill -f hermes / kill $(pgrep -f hermes)
+    # / pkill -f gateway that slipped past Branch D (#incident 2026-12-05).
+    r"|(?:p?kill|taskkill|stop-process)\b[^\n]*\b(?:hermes|gateway)\b"
+
 )
 
 # Branch E: process killers whose TARGET is the interpreter image hosting the gateway. A supervised
@@ -109,6 +119,31 @@ HOST_INTERPRETER_KILL_REJECTION = (
     "interpreter, which is the process hosting this gateway (and this command). "
     "Stop only the process you own instead: process(action=\"kill\", session_id=\"proc_…\") "
     "for a background job Hermes started, or kill/taskkill by its explicit PID."
+)
+
+
+# A command that resolves the gateway's PID to later kill it names one of these. Used to link a
+# runtime-resolved PID (a $() substitution, a $VAR, a pidfile) back to the gateway when the literal
+# PID never appears in the text — the worker bypass of 2026-12-05 killed the gateway via
+# `kill $(systemctl show --value -p MainPID hermes-gateway.service)`, which the literal-PID scanner
+# cannot see.
+_GATEWAY_PID_SOURCE_RE = re.compile(
+    r"(?i)"
+    r"hermes[.\-]?gateway"                      # service / process name
+    r"|ai\.hermes\.gateway"                     # launchd label
+    r"|systemctl\s+show[^\n]*MainPID"           # resolving a service MainPID
+    r"|/run/[^\s'\"`>]*hermes[^\s'\"`>]*\.pid"  # a hermes pidfile
+)
+# A `$VAR` operand whose name itself names the gateway's PID — covers the two-call shape
+# (`PID=$(...); kill $GATEWAY_PID`) where the resolver and the kill are separate tool calls and no
+# gateway source string is present in the kill command alone. Generic `$PID` is intentionally NOT
+# here: agents legitimately kill background jobs by a generic PID variable.
+_GATEWAY_PID_VAR_RE = re.compile(
+    r"(?i)^(gateway_?pid|hermes_?pid|gw_?pid|g_?pid|main_?pid|gateway_?main_?pid|hermes_?main_?pid|gp?id)$"
+)
+# Interpreter `-c`/`-e` calls that send a signal by PID (the `python -c 'os.kill(...)'` bypass).
+_CODE_KILL_CALL_RE = re.compile(
+    r"(?i)(?:os\.(?:kill|killpg)|killpg|process\.kill|processkill|subprocess[^\n]*kill)"
 )
 
 
@@ -1428,6 +1463,81 @@ def _scan_written_bodies(
     return len(bodies) > 1 and recurse("".join(bodies), cwd, executed)
 
 
+def _kill_operand_is_dynamic(token: str) -> bool:
+    """A PID operand resolved at runtime, not a literal number comparable to the gateway PID."""
+    if token[:1] == "$":
+        return True
+    if "$(" in token or "`" in token:
+        return True
+    if token.startswith("${") or token.startswith("(("):
+        return True
+    return False
+
+
+def _gateway_pid_var_name(arg: str) -> Optional[str]:
+    """The variable name of a `$VAR`/`${VAR}` operand, or None when it is not a variable."""
+    if not arg.startswith("$"):
+        return None
+    name = arg[1:]
+    if name.startswith("{"):
+        name = name[1:]
+    if name.endswith("}"):
+        name = name[:-1]
+    return name.split("[", 1)[0].split("=", 1)[0]
+
+
+def contains_dynamic_gateway_pid_kill(command: str) -> bool:
+    """True when a kill verb targets a runtime-resolved PID the command links to the gateway.
+
+    Closes the worker bypass of 2026-12-05: ``kill $(systemctl show --value -p MainPID
+    hermes-gateway.service)`` and the two-call ``PID=$(...); kill $GATEWAY_PID`` shape, where the
+    literal PID is never in the text and the literal-only scanner (``_targets_gateway_pid``) cannot
+    see it. A bare ``kill $PID`` (generic variable) is NOT flagged — agents legitimately kill
+    background jobs that way; only a gateway-named variable or a gateway PID source in the command
+    escalates it.
+    """
+    for segment in _iter_command_segments(command):
+        offset = 0
+        while offset < len(segment):
+            token = segment[offset]
+            if token in _PID_SCAN_SYNTAX_PREFIXES:
+                offset += 2 if token == "time" and segment[offset + 1:offset + 2] == ["-p"] else 1
+            elif redirect := _REDIRECT_OPERATOR_RE.match(token):
+                offset += 2 if redirect.end() == len(token) else 1
+            else:
+                break
+        segment = segment[offset:]
+        index = _executed_command_index(segment)
+        if index is None:
+            continue
+        name = _executable_name(segment[index]).lower().removesuffix(".exe")
+        name = "stop-process" if name == "spps" else name
+        if name not in ("kill", "pkill", "killall", "taskkill", "stop-process"):
+            continue
+        for arg in segment[index + 1:]:
+            if not _kill_operand_is_dynamic(arg):
+                continue
+            # Dynamic operand alone is not enough; require a gateway PID source in the command, or a
+            # gateway-named PID variable (the two-call shape where the resolver is a separate command).
+            if _GATEWAY_PID_SOURCE_RE.search(command):
+                return True
+            var = _gateway_pid_var_name(arg)
+            if var and _GATEWAY_PID_VAR_RE.match(var):
+                return True
+    return False
+
+
+def _code_kills_gateway_pid(text: str, gateway_pid: int) -> bool:
+    """Interpreter ``-c``/``-e`` code that signals the gateway's own PID (or resolves it first).
+
+    Catches ``python -c "import os; os.kill(<gateway_pid>, signal.SIGTERM)"`` and dynamic-PID variants
+    the literal scanner cannot see (#incident 2026-12-05).
+    """
+    if not _CODE_KILL_CALL_RE.search(text):
+        return False
+    return (str(gateway_pid) in text) or (_GATEWAY_PID_SOURCE_RE.search(text) is not None)
+
+
 def _contains_unsafe_gateway_action(
     command: str, *, cwd: Optional[str], depth: int, visited: set[Path], budget: _LifecycleScanBudget,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
@@ -1457,7 +1567,15 @@ def _contains_unsafe_gateway_action(
 
     if _direct_lifecycle_scan(command) or (
         executed and gateway_pid is not None
-        and _targets_gateway_pid(command, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
+        and (
+            _targets_gateway_pid(command, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
+            # A kill of a runtime-resolved PID the command links to the gateway (`kill $(systemctl show
+            # --value -p MainPID hermes-gateway.service)`, `kill $GATEWAY_PID`) — the literal-PID scanner
+            # above cannot see it (#incident 2026-12-05).
+            or contains_dynamic_gateway_pid_kill(command)
+            # `python -c "import os; os.kill(<gateway_pid>, ...)"` and dynamic-PID variants.
+            or _code_kills_gateway_pid(command, gateway_pid)
+        )
     ):
         return True
     if depth >= _MAX_REFERENCED_SCRIPT_DEPTH:

@@ -850,6 +850,12 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     if pending is not None:
         keys, description = pending
         result = block(f"Command flagged as dangerous ({description})")
+        # Log the raw command even when blocked, so a future incident can be reconstructed
+        # from the agent log (see #incident 2026-12-05 where the worker's command text was lost).
+        logger.warning(
+            "Dangerous command blocked for unattended context %s (command: %s)",
+            ctx.name, command[:200],
+        )
         if ctx.name == "single_query":
             result.update(pattern_key=keys[0], description=description)
         return result
@@ -1464,6 +1470,9 @@ def check_all_command_guards(command: str, env_type: str,
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
+    # Log the raw command even when it is blocked/denied, so a future incident can be reconstructed
+    # from the agent log (see #incident 2026-12-05 where the worker's exact command text was lost).
+    logger.warning("Dangerous command flagged as dangerous (command: %s)", command[:200])
     # One combined prompt; a session/always answer persists every key in it.
     return _human_decision(
         _COMMAND_GATE, command=command, description=description,
