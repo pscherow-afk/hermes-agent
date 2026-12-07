@@ -1099,6 +1099,23 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             )
             if out is not None:
                 return print(out)
+        # Vibe #2: explicit skill invocation by slug — `/skills <slug> [instruction]` runs the
+        # named skill as an explicit task context (mirrors the `/<skill-slug>` slash commands that
+        # the CLI/TUI already wire). Built-in subcommands (list/search/install/...) fall through to
+        # handle_skills_slash below when the first token is not a resolvable skill.
+        if args:
+            from agent.skill_commands import build_skill_invocation_message, resolve_skill_command_key
+            slug = args[0].lstrip("/")
+            key = resolve_skill_command_key(slug)
+            if key is not None:
+                user_instruction = " ".join(args[1:]).strip()
+                task_id = getattr(getattr(self, "agent", None), "session_id", None)
+                msg = build_skill_invocation_message(key, user_instruction, task_id=task_id)
+                if msg:
+                    return self._queue_prompt_turn(
+                        msg, f"/skills {slug}",
+                        ack=f"⚡ Loading skill: {slug}",
+                    )
         from hermes_cli.gateway_tools import handle_skills_slash  # + the gateway's rescan
         handle_skills_slash(cmd, ChatConsole(), cli=self)
 

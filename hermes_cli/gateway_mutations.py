@@ -144,6 +144,15 @@ def slash_mutation(command, arg):
             {'provider': parsed.explicit_provider} if parsed.explicit_provider else {})}
     if name == 'compress':
         return name, compress_payload(arg)
+    # Vibe #2: explicit skill invocation by slug — `/<skill>` from the chat (desktop/TUI view)
+    # routes here and returns a 'skill' operation carrying the ready-to-submit skill message.
+    # Built-in commands that are not skills fall through to the branch-only guard below.
+    from agent.skill_commands import build_skill_invocation_message, resolve_skill_command_key
+    key = resolve_skill_command_key(name)
+    if key is not None:
+        msg = build_skill_invocation_message(key, (arg or '').strip())
+        if msg:
+            return 'skill', {'message': msg, 'name': name}
     if name != 'branch':
         raise GatewayClientError('unsupported_command')
     return name, {'title': arg} if arg else {}

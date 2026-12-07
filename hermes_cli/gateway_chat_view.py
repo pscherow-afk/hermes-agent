@@ -423,6 +423,17 @@ class GatewayChatView:
                 self.model = str(result['model']).split('/')[-1]
             print(f"{operation}: {target}")
             return True
+        # Vibe #2: explicit skill invocation by slug (`/<skill> [instruction]`) from the desktop/TUI
+        # chat view. Built-in commands and unknown slugs fall through below to the generic dispatcher.
+        if command.startswith('/') and not command.startswith('//'):
+            from agent.skill_commands import resolve_skill_command_key
+            if resolve_skill_command_key(command.lstrip('/')) is not None:
+                from hermes_cli.gateway_mutations import slash_mutation
+                operation, payload = slash_mutation(command, rest.strip())
+                if operation == 'skill':
+                    print(f"\n{'─' * 40}\n● {payload.get('name', '')}")
+                    await self.submit(payload['message'])
+                    return True
         if command == "/yolo":
             # This session's approval bypass on the owner (same verb as the TUI's /yolo and Desktop).
             word = rest.strip().lower()
