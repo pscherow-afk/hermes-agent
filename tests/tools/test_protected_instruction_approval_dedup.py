@@ -65,7 +65,7 @@ def _harness(monkeypatch):
     # Deterministic surface; avoid loading plugin_session / firing lifecycle hooks.
     monkeypatch.setattr(approval_context, "gateway_approval_surface", lambda: "gateway")
     monkeypatch.setattr(approval_context, "_fire_approval_hook", lambda *a, **k: None)
-    monkeypatch.setattr("tools.human_input_hooks._fire", lambda *a, **k: None)
+    monkeypatch.setattr("approval.human_input_hooks._fire", lambda *a, **k: None)
     approval_module._gateway_queues.pop(SESSION_KEY, None)
     yield
     approval_module._gateway_queues.pop(SESSION_KEY, None)
