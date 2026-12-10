@@ -1,0 +1,5 @@
+name: fusion
+version: 1.0.0
+description: "Fusion delegation strategy: each delegate_task subagent's model is chosen per task from delegation.backends.fusion.tiers by an explicit model_tier (cheap | balanced | strong). An unknown or missing tier fails closed rather than silently inheriting the parent route."
+author: NousResearch
+kind: backend

@@ -235,7 +235,7 @@ def test_a_saved_switch_refuses_the_previous_backends_parameter_and_names_the_fi
         from agent.delegation_backends import list_backends, set_global_backend
         from agent.subagents.spawn import delegate_task
 
-        assert [b.name for b in list_backends()] == ["default", "probe-options", "probe-profiles"]
+        assert [b.name for b in list_backends()] == ["default", "fusion", "probe-options", "probe-profiles"]
         before = (home / "config.yaml").read_bytes()
         with pytest.raises(ValueError, match="'nope' is not installed"):
             set_global_backend("nope")
