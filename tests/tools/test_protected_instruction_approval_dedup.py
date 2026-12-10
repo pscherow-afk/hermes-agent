@@ -30,9 +30,9 @@ from typing import cast
 
 import pytest
 
-import tools.approval as approval_module
+import approval.gate as approval_module
 from tools import approval_context
-from tools import approval_gateway_wait as _wait
+from approval import gateway_wait as _wait
 from tools.approval_notify_lease import NotifyLease, _current as _lease_ctx, acquire
 
 # The module declares the lease contextvar with a None default, which narrows the

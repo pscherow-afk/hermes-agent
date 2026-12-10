@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import types
 from pathlib import Path
 
 import pytest
@@ -138,7 +139,7 @@ def test_apply_max_tokens_broadcasts_profile_cap():
     profile = _load_openrouter_profile()
     params = {"max_tokens_param_fn": lambda v: {"max_tokens": v}}
     api_kwargs: dict = {}
-    _apply_max_tokens(api_kwargs, "openai/gpt-4o", None, params, profile_max=profile.get_max_tokens("openai/gpt-4o"))
+    _apply_max_tokens(api_kwargs, "openai/gpt-4o", None, params, types.SimpleNamespace(max_tokens_param=None), profile_max=profile.get_max_tokens("openai/gpt-4o"))
     assert api_kwargs.get("max_tokens") == 32768
 
 
@@ -148,7 +149,7 @@ def test_apply_max_tokens_none_profile_does_not_broadcast_cap():
 
     params = {"max_tokens_param_fn": lambda v: {"max_tokens": v}}
     api_kwargs: dict = {}
-    _apply_max_tokens(api_kwargs, "openai/gpt-4o", None, params, profile_max=None)
+    _apply_max_tokens(api_kwargs, "openai/gpt-4o", None, params, types.SimpleNamespace(max_tokens_param=None), profile_max=None)
     assert "max_tokens" not in api_kwargs
 
 
@@ -162,5 +163,5 @@ def test_apply_max_tokens_explicit_user_cap_wins_over_profile():
         "max_tokens": 16000,  # e.g. an AI-Monitor digest that sets its own ceiling
     }
     api_kwargs: dict = {}
-    _apply_max_tokens(api_kwargs, "openai/gpt-4o", None, params, profile_max=profile.get_max_tokens("openai/gpt-4o"))
+    _apply_max_tokens(api_kwargs, "openai/gpt-4o", None, params, types.SimpleNamespace(max_tokens_param=None), profile_max=profile.get_max_tokens("openai/gpt-4o"))
     assert api_kwargs.get("max_tokens") == 16000

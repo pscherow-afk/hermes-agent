@@ -76,7 +76,7 @@ def test_contains_dynamic_gateway_pid_kill():
 
 
 def test_detect_dangerous_command_catches_gateway_kill():
-    from tools.approval_detection import detect_dangerous_command
+    from approval.detection.patterns import detect_dangerous_command
     for command in [
         "systemctl --user kill hermes-gateway.service",
         "python -c \"import os; os.kill(123, 15)\"",
